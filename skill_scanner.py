@@ -91,6 +91,7 @@ SHIFT_MAX = 0.27                    # moving more than this in one go risks skip
 SHIFT_MAX_ERR = 10.0                # picture difference above this = movement could not be measured
 CAL_START_SCALE = 0.4               # first test drag (fraction of DRAG_DIST)
 MIN_SCALE, MAX_SCALE = 0.15, 1.25
+META_DRAG = "drag_scale"            # skills.db meta key: "<drag length>|<SHIFT_TARGET it was measured for>"
 MAX_GAP_RETRIES = 3
 NAME_MATCH_CUTOFF = 0.85
 # =========================================================================
@@ -257,8 +258,7 @@ def load_templates():
     for fname in ("circle_single.png", "circle_double.png"):
         p = HERE / fname
         if not p.exists():
-            print(f"Missing {fname} next to the script.")
-            sys.exit(1)
+            raise FileNotFoundError(f"Missing {fname} next to the script.")
         out.append(np.asarray(Image.open(p).convert("L"), dtype=np.float64))
     return out
 
@@ -724,6 +724,15 @@ def cmd_debug():
         print("   note:", note)
 
 
+def saved_scale(store):
+    """The drag length kept from the last full scan, scaled if SHIFT_TARGET changed since. None = measure it."""
+    try:
+        scale, target = (float(x) for x in (store.meta(META_DRAG) or "").split("|"))
+    except ValueError:
+        return None
+    return max(MIN_SCALE, min(MAX_SCALE, scale * SHIFT_TARGET / target))
+
+
 def cmd_scan(reveal, io=None):
     io = io or desktop_io()
     dpi_aware()
@@ -740,8 +749,12 @@ def cmd_scan(reveal, io=None):
         io.ask("Press Enter to start... ")
     io.log("Going to the top of the list... (hold Esc to stop)")
     go_to_top(h, io)
-    io.log("Testing how far the list moves per drag...")
-    scale = calibrate(h, io)
+    scale = saved_scale(store)
+    if scale is None:
+        io.log("Testing how far the list moves per drag...")
+        scale = calibrate(h, io)
+    else:
+        io.log(f"Using the saved drag length {scale:.2f} (no test drags)")
     good = scale                      # the drag length that gave a full-size page (the bot reuses it)
 
     img = io.grab(h)
@@ -826,6 +839,7 @@ def cmd_scan(reveal, io=None):
                f"(the rest are skills this career cannot learn). Skill points: {points}")
         if not bottom:
             io.log("The scan did NOT reach the bottom of the list, so it is incomplete.")
+        store.set_meta(META_DRAG, f"{good:.4f}|{SHIFT_TARGET}" if bottom else "")
     return bottom, points, good
 
 

@@ -10,12 +10,12 @@ from pathlib import Path
 import cv2
 import keyboard
 from PySide6.QtCore import QByteArray, QEvent, QPoint, QRect, QRectF, QSize, Qt, QProcess, QThread, Signal
-from PySide6.QtGui import QFontDatabase, QIcon, QPainter, QPixmap
+from PySide6.QtGui import QColor, QFontDatabase, QIcon, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout,
                                QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
                                QScrollArea, QStackedWidget, QVBoxLayout, QWidget)
-from PySide6.QtWidgets import QAbstractItemView, QListWidget, QListWidgetItem
+from PySide6.QtWidgets import QAbstractItemView, QListWidget, QListWidgetItem, QTableWidget, QTableWidgetItem, QTextBrowser
 
 # Create QApplication before engine: config.py sets DPI awareness on import, and Qt must set its own first.
 # The capture child process runs without Qt, so it skips this and keeps the config.py setting.
@@ -29,30 +29,62 @@ from carats_history import ACTION_LABELS, read_carats  # noqa: E402
 from app_store import catalog, store  # noqa: E402
 from skill_store import SkillStore  # noqa: E402
 
-PALETTE = {
-    "rail_bg": "#735CE6",
-    "rail_active": "#8976EB",
+PURPLE = {
+    "rail_bg": "#5B2BB4",
+    "rail_hover": "rgba(0, 0, 0, 0.12)",    # darker than the rail, so white text keeps its contrast
+    "rail_active": "rgba(0, 0, 0, 0.25)",   # the open screen: darker still
     "rail_fg": "#FFFFFF",
-    "rail_muted": "#D8D2FA",
-    "sidebar_bg": "#242330",
-    "canvas_bg": "#1C1B26",
-    "card_bg": "#2B2A3B",
-    "card_alt": "#242332",
-    "border": "#36354A",
-    "text": "#F4F4F8",
-    "muted": "#A6A4BC",
-    "accent": "#735CE6",
-    "accent_hover": "#846FF0",
-    "hover": "#38374E",
-    "disabled_bg": "#343347",
-    "disabled_fg": "#666985",
-    "log_bg": "#16151E",
+    "rail_muted": "#D4CFF3",
+    "sidebar_bg": "#1A1430",
+    "canvas_bg": "#110B24",
+    "card_bg": "#2C2547",
+    "card_alt": "#231C3B",
+    "border": "#403A5D",
+    "text": "#F0ECF9",
+    "muted": "#B0A7D1",
+    "accent": "#7550EB",
+    "accent_hover": "#8664FF",
+    "hover": "#3A3357",
+    "disabled_bg": "#27213F",
+    "disabled_fg": "#635E7E",
+    "log_bg": "#0A0519",
     "warn": "#F39C12",
+    "good": "#4ADE80",
+    "bad": "#FF7B6B",
+    "task_good": "#2ECC71",
+    "task_bad": "#FF7B6B",
 }
+LIGHT = {
+    "rail_bg": "#735CE6", "rail_hover": "rgba(0, 0, 0, 0.12)", "rail_active": "rgba(0, 0, 0, 0.25)",
+    "rail_fg": "#FFFFFF", "rail_muted": "#D8D2FA",
+    "sidebar_bg": "#E5E4FA", "canvas_bg": "#F1F0FE", "card_bg": "#FFFFFF", "card_alt": "#ECEBFB",
+    "border": "#CCCAEA", "text": "#1E1D2D", "muted": "#595776", "accent": "#5B43CE", "accent_hover": "#6A53DA",
+    "hover": "#DAD9F5", "disabled_bg": "#E3E3F2", "disabled_fg": "#8E8DA1", "log_bg": "#FAF9FE",
+    "warn": "#9A5200", "good": "#14703A", "bad": "#C62828", "task_good": "#14703A", "task_bad": "#C62828",
+}
+MIDNIGHT = {
+    "rail_bg": "#2D36A1", "rail_hover": "rgba(0, 0, 0, 0.12)", "rail_active": "rgba(0, 0, 0, 0.25)",
+    "rail_fg": "#FFFFFF", "rail_muted": "#C8D3F6",
+    "sidebar_bg": "#0A1436", "canvas_bg": "#050B28", "card_bg": "#19264D", "card_alt": "#111C41",
+    "border": "#2C3B64", "text": "#E7EFFB", "muted": "#96AFDB", "accent": "#2168F2", "accent_hover": "#347CFF",
+    "hover": "#25345F", "disabled_bg": "#162145", "disabled_fg": "#546287", "log_bg": "#02061E",
+    "warn": "#F5A524", "good": "#4ADE80", "bad": "#FF7B6B", "task_good": "#2ECC71", "task_bad": "#FF7B6B",
+}
+FOREST = {
+    "rail_bg": "#005730", "rail_hover": "rgba(0, 0, 0, 0.12)", "rail_active": "rgba(0, 0, 0, 0.25)",
+    "rail_fg": "#FFFFFF", "rail_muted": "#BBDFC6",
+    "sidebar_bg": "#011D0D", "canvas_bg": "#001507", "card_bg": "#0F301E", "card_alt": "#062615",
+    "border": "#244531", "text": "#E8F2E6", "muted": "#97B98F", "accent": "#008242", "accent_hover": "#279453",
+    "hover": "#1C3F2A", "disabled_bg": "#0D2B1A", "disabled_fg": "#4F6B59", "log_bg": "#000D04",
+    "warn": "#F0A030", "good": "#4ADE80", "bad": "#FF7B6B", "task_good": "#2ECC71", "task_bad": "#FF7B6B",
+}
+THEMES = {"Purple": PURPLE, "Light": LIGHT, "Midnight": MIDNIGHT, "Forest": FOREST}   # dropdown order; a new theme is a new dict with the same keys
+LIGHT_THEMES = {"Light"}                      # these get the light native scheme and title bar
+PALETTE = dict(PURPLE)                        # colours in use; apply_theme() updates it in place
 
 RAIL_WIDTH = 56
 DEFAULT_KEYS = {"start": START_KEY, "stop": STOP_KEY, "pause": PAUSE_KEY, "skip": SKIP_KEY}
-RAIL_EXPANDED_WIDTH = 180   # the ☰ button opens the rail to show labels
+RAIL_EXPANDED_WIDTH = 128   # the ☰ button opens the rail to show labels
 TASKS_MIN, TASKS_MAX = 300, 480
 TASKS_MIN_WINDOW = 1100   # window width below which the Tasks column is hidden
 MASCOT_HEIGHT = 220       # the mascot is scaled to this height; change it to taste
@@ -64,7 +96,8 @@ STATUS_COLOUR = {"done": "#4ADE80", "failed": "#FF7B6B", "skipped": "#A6A4BC", "
 TASK_GOOD = "#2ECC71"
 TASK_BAD = "#E74C3C"
 
-STYLE = f"""
+def make_style():
+    return f"""
 QWidget {{ font-family: Nunito; font-size: 10pt; color: {PALETTE['text']}; }}
 QWidget#main {{ background: {PALETTE['canvas_bg']}; }}
 QFrame#rail {{ background: {PALETTE['rail_bg']}; }}
@@ -83,9 +116,12 @@ QPushButton#primary {{ background: {PALETTE['accent']}; color: #FFFFFF; }}
 QPushButton#primary:hover {{ background: {PALETTE['accent_hover']}; }}
 QPushButton#rail, QPushButton#railactive {{ background: transparent; border: 0; border-radius: 0;
     min-height: 48px; padding: 0; }}
-QPushButton#rail QLabel {{ color: {PALETTE['rail_muted']}; font-size: 12pt; font-weight: bold; }}
-QPushButton#railactive QLabel {{ color: {PALETTE['rail_fg']}; font-size: 12pt; font-weight: bold; }}
-QPushButton#rail:hover, QPushButton#railactive:hover {{ background: {PALETTE['rail_active']}; }}
+QPushButton#rail QLabel {{ color: {PALETTE['rail_fg']}; font-size: 11pt; }}
+QPushButton#railactive QLabel {{ color: {PALETTE['rail_fg']}; font-size: 11pt; font-weight: bold; }}
+QPushButton#rail:hover {{ background: {PALETTE['rail_hover']}; }}
+QPushButton#railactive, QPushButton#railactive:hover {{ background: {PALETTE['rail_active']}; border-left: 3px solid {PALETTE['rail_fg']}; }}
+QPushButton#rail:focus, QPushButton#railactive:focus {{ border: 2px solid {PALETTE['rail_fg']}; }}
+QPushButton#railactive:focus {{ border-left: 3px solid {PALETTE['rail_fg']}; }}
 QLineEdit {{ min-height: 32px; padding: 0 8px; border: 1px solid {PALETTE['border']};
             border-radius: 6px; background: {PALETTE['card_alt']}; }}
 QPlainTextEdit#log {{ background: {PALETTE['log_bg']}; font-family: Consolas; border: 0; border-radius: 6px; }}
@@ -111,6 +147,7 @@ QFrame#taskrow {{ border-bottom: 1px solid {PALETTE['border']}; }}
 QScrollArea#taskslist {{ background: transparent; border: 0; }}
 QWidget#tasks_viewport, QWidget#tasks_inner {{ background: transparent; }}
 QWidget#actions_viewport, QWidget#actions_inner {{ background: transparent; }}
+QTextBrowser {{ background: {PALETTE['card_bg']}; border: 1px solid {PALETTE['border']}; border-radius: 8px; font-family: Nunito; font-size: 16pt; }}
 """
 
 
@@ -132,13 +169,24 @@ def load_fonts():
         QFontDatabase.addApplicationFont(str(p))
 
 
-def dark_title_bar(window):
-    """Windows only: dark title bar, matching the dark palette."""
+def apply_theme(name):
+    if name not in THEMES:
+        name = "Purple"
+    PALETTE.update(THEMES[name])
+    STATUS_COLOUR.update(done=PALETTE["good"], failed=PALETTE["bad"], skipped=PALETTE["muted"], pending=PALETTE["muted"])
+    app = QApplication.instance()
+    app.styleHints().setColorScheme(Qt.ColorScheme.Light if name in LIGHT_THEMES else Qt.ColorScheme.Dark)
+    app.setStyleSheet(make_style())
+    return name
+
+
+def dark_title_bar(window, dark=True):
+    """Windows only: dark or light title bar, matching the theme."""
     if sys.platform != "win32":
         return
     try:
         hwnd = int(window.winId())
-        on = ctypes.c_int(1)
+        on = ctypes.c_int(1 if dark else 0)
         ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(on), ctypes.sizeof(on))
     except Exception:
         pass
@@ -151,6 +199,8 @@ RAIL_ICONS = {
     "Main": '<path d="M3 11 12 3l9 8v10h-6v-6H9v6H3z"/>',
     "Check": '<path d="M5 12.5l4.5 4.5L19 7"/>',
     "Play": '<path d="M7 5v14l12-7z"/>',
+    "Stats": '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
+    "Changelog": '<path d="M7 3h8l4 4v14H7z"/><path d="M14 3v5h5M10 13h6M10 17h6"/>',
     "Settings": ('<path d="M3 6h3.5M11.5 6H21M3 12h11.5M19.5 12H21M3 18h7.5M15.5 18H21"/>'
                  '<circle cx="9" cy="6" r="2.5"/><circle cx="17" cy="12" r="2.5"/><circle cx="13" cy="18" r="2.5"/>'),
 }
@@ -262,6 +312,7 @@ class Worker(QThread):
     log = Signal(str)
     progress = Signal(int, int)
     step = Signal(str, int, int, str)
+    failed = Signal(str)
 
     def __init__(self, title, stop_event, skip_event, pause_event, only=None, start_at=None):
         super().__init__()
@@ -275,8 +326,9 @@ class Worker(QThread):
                            start_at=self.start_at, skip_event=self.skip_event,
                            progress=self.progress.emit,
                            step=self.step.emit, pause_event=self.pause_event)
-        except Exception:  # noqa
+        except Exception as e:  # noqa
             self.log.emit("ERROR: " + traceback.format_exc())
+            self.failed.emit(str(e) or type(e).__name__)
 
 
 class MainWindow(QMainWindow):
@@ -307,11 +359,14 @@ class MainWindow(QMainWindow):
         mrow.addWidget(self.tasks_col, 2)
         mrow.addWidget(self.main_area, 5)
         engine.init_db()                  # first: the Settings page reads the saved shop options
+        self.theme = apply_theme(store.app_setting("theme", "Purple"))   # before the pages: they read PALETTE as they are built
         self.pages = QStackedWidget()
         self.pages.addWidget(self.main_screen)
         self.pages.addWidget(self._build_settings())
         self.pages.addWidget(self._build_skills())
         self.pages.addWidget(self._build_history())
+        self.pages.addWidget(self._build_stats())
+        self.pages.addWidget(self._build_changelog())
         row.addWidget(self.rail)
         row.addWidget(self.pages, 1)
         self.worker = None
@@ -338,6 +393,17 @@ class MainWindow(QMainWindow):
         self._fit_tasks()
 
     def closeEvent(self, event):
+        if self.worker and self.worker.isRunning():
+            box = QMessageBox(self)
+            box.setWindowTitle("Run in progress")
+            box.setText("A run is in progress. Quitting will stop it.")
+            quit_btn = box.addButton("Stop and quit", QMessageBox.ButtonRole.DestructiveRole)
+            keep_btn = box.addButton("Keep running", QMessageBox.ButtonRole.RejectRole)
+            box.setDefaultButton(keep_btn)           # Enter or Esc keeps the run going
+            box.exec()
+            if box.clickedButton() is not quit_btn:
+                event.ignore()
+                return
         self.stop_event.set()
         if self.worker and self.worker.isRunning():
             # shortcut: waits 5 s; the engine checks for stop inside its waits, so most steps end in well under that.
@@ -378,6 +444,19 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout(page)
         layout.setContentsMargins(16, 16, 16, 16)
         layout.addWidget(QLabel("Settings", objectName="title"))
+        theme_card = QFrame(objectName="card")
+        tl = QVBoxLayout(theme_card)
+        tl.setContentsMargins(12, 12, 12, 12)
+        tl.addWidget(self._caption("APPEARANCE"))
+        trow = QHBoxLayout()
+        trow.addWidget(QLabel("Theme"), 1)
+        self.theme_box = QComboBox()
+        self.theme_box.addItems(list(THEMES))
+        self.theme_box.setCurrentText(self.theme)
+        self.theme_box.currentTextChanged.connect(self._set_theme)   # connected after setCurrentText so building the page changes nothing
+        trow.addWidget(self.theme_box)
+        tl.addLayout(trow)
+        layout.addWidget(theme_card)
         card = QFrame(objectName="card")
         cl = QVBoxLayout(card)
         cl.setContentsMargins(12, 12, 12, 12)
@@ -404,9 +483,26 @@ class MainWindow(QMainWindow):
             box.toggled.connect(lambda on, k=key: self._save_shop_option(k, on))
             sl.addWidget(box)
         layout.addWidget(shop_card)
+        agenda_card = QFrame(objectName="card")
+        al = QVBoxLayout(agenda_card)
+        al.setContentsMargins(12, 12, 12, 12)
+        al.addWidget(self._caption("INDEPENDENT RUN: AGENDA"))
+        al.addWidget(QLabel("Name of the saved agenda to load, as the game shows it in My Agendas:"))
+        self.agenda_edit = QLineEdit(str(store.action("independent_run")["settings"].get("agenda", "")))
+        self.agenda_edit.setFixedWidth(CONTROL_WIDTH)
+        self.agenda_edit.textChanged.connect(self._save_agenda_name)
+        al.addWidget(self.agenda_edit)
+        layout.addWidget(agenda_card)
         layout.addStretch(1)
         self._refresh_key_buttons()
         return page
+
+    def _set_theme(self, name):
+        self.theme = apply_theme(name)
+        store.set_app_setting("theme", self.theme)
+        dark_title_bar(self, self.theme not in LIGHT_THEMES)
+        self._paint_icons(self.pages.currentIndex())     # rail icons are painted in code
+        self.refresh_status()                            # status colours and Tasks cards are set per widget
 
     def _build_skills(self):
         page = QWidget()
@@ -421,6 +517,7 @@ class MainWindow(QMainWindow):
         self.skill_search.setPlaceholderText("Search skills")
         self.skill_search.textChanged.connect(self._filter_skills)
         self.skill_list = QListWidget()
+        self.skill_list.itemDoubleClicked.connect(lambda _item: self._add_must_buy())
         left.addWidget(self.skill_search)
         left.addWidget(self.skill_list)
         left.addWidget(self._button("Add to must buy", self._add_must_buy))
@@ -435,7 +532,12 @@ class MainWindow(QMainWindow):
             signal.connect(lambda *_: self._must_changed())               # add, remove and reorder
         right.addWidget(self._caption("MUST BUY (top = first)"))
         right.addWidget(self.must_list)
-        right.addWidget(self._button("Remove", self._remove_must_buy))
+        buttons = QHBoxLayout()
+        for text, handler in (("Move up", lambda: self._move_must(-1)),
+                              ("Move down", lambda: self._move_must(1)),
+                              ("Remove", self._remove_must_buy)):
+            buttons.addWidget(self._button(text, handler))
+        right.addLayout(buttons)
         cols.addLayout(left)
         cols.addLayout(right)
         layout.addLayout(cols, 1)
@@ -447,9 +549,10 @@ class MainWindow(QMainWindow):
         self._filter_skills(self.skill_search.text())
 
     def _filter_skills(self, text):
+        have = set(self._must_names())
         for i in range(self.skill_list.count()):
             item = self.skill_list.item(i)
-            item.setHidden(text.lower() not in item.text().lower())
+            item.setHidden(text.lower() not in item.text().lower() or item.text() in have)
 
     def _add_must_item(self, name):
         item = QListWidgetItem()
@@ -466,6 +569,14 @@ class MainWindow(QMainWindow):
         for item in self.must_list.selectedItems():
             self.must_list.takeItem(self.must_list.row(item))
 
+    def _move_must(self, step):
+        row = self.must_list.currentRow()
+        new = row + step
+        if row < 0 or not 0 <= new < self.must_list.count():
+            return                            # nothing selected, or already at the top or bottom
+        self.must_list.insertItem(new, self.must_list.takeItem(row))
+        self.must_list.setCurrentRow(new)     # stays selected, so you can press again
+
     def _must_names(self):
         return [self.must_list.item(i).data(Qt.UserRole) for i in range(self.must_list.count())]
 
@@ -477,6 +588,7 @@ class MainWindow(QMainWindow):
     def _must_changed(self):
         self._renumber_must()
         store.set_app_setting("must_buy", "\n".join(n for n in self._must_names() if n))
+        self._filter_skills(self.skill_search.text())     # skills already in must-buy leave the left list
 
     def _build_history(self):
         page = QWidget()
@@ -491,6 +603,81 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.history_filter)
         layout.addWidget(self.history_list, 1)
         return page
+
+    def _build_changelog(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.addWidget(QLabel("Changelog", objectName="title"))
+        path = BASE / "CHANGELOG.md"        # next to the program; edit it for each release, then restart
+        view = QTextBrowser()
+        view.setMarkdown(path.read_text(encoding="utf-8", errors="replace") if path.exists() else "No CHANGELOG.md next to the program yet.")
+        layout.addWidget(view, 1)
+        return page
+
+    def _build_stats(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.addWidget(QLabel("Team Stats", objectName="title"))
+        self.stats_note = QLabel(objectName="muted")
+        self.stats_table = QTableWidget(0, 5)
+        self.stats_table.setHorizontalHeaderLabels(["Uma", "Races", "Total", "Average", "Best / worst"])
+        self.stats_table.verticalHeader().setVisible(False)
+        self.stats_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        for col, w in enumerate(store.app_setting("stats_col_widths", "").split(",")):
+            if w.isdigit() and col < 5:
+                self.stats_table.setColumnWidth(col, int(w))
+        self.stats_table.horizontalHeader().sectionResized.connect(self._save_stats_widths)
+        self.stats_note.setWordWrap(True)       # the long note wraps instead of stretching the page
+        left = QVBoxLayout()                    # note, table and Refresh button share the left half
+        left.addWidget(self.stats_note)
+        left.addWidget(self.stats_table, 1)
+        left.addWidget(self._button("Refresh", self._fill_stats))
+        row = QHBoxLayout()
+        row.addLayout(left, 1)
+        row.addStretch(1)                       # the empty right half
+        layout.addLayout(row, 1)
+        return page
+
+    def _save_stats_widths(self, *_):
+        store.set_app_setting("stats_col_widths", ",".join(str(self.stats_table.columnWidth(c)) for c in range(5)))
+
+    def _fill_stats(self):
+        path = BASE / "score_info.csv"
+        self.stats_table.setRowCount(0)
+        if not path.exists():
+            self.stats_note.setText("No data yet: run team trials with score collection first.")
+            return
+        races = {}                                  # team total -> {uma: points}, in file order (last = latest)
+        with open(path, encoding="utf-8") as f:
+            for line in f.read().splitlines()[1:]:
+                if not line:
+                    continue
+                ts, name, pts = line.rsplit(",", 2)     # race key (team total), uma name, points
+                races.setdefault(ts, {})[name] = int(pts)
+        latest = list(races)[-1]
+        umas = {}
+        for row in races.values():
+            for name, pts in row.items():
+                umas.setdefault(name, []).append(pts)
+        stats = []
+        for name, pts in umas.items():
+            stats.append((name, len(pts), sum(pts), sum(pts) / len(pts), max(pts), min(pts), name in races[latest]))
+        stats.sort(key=lambda s: (not s[6], s[3]))  # current team first, weakest average first
+        self.stats_table.setRowCount(len(stats))
+        for row, (name, n, total, avg, best, worst, current) in enumerate(stats):
+            cells = [name, str(n), f"{total:,}", f"{avg:,.0f}", f"{best:,} / {worst:,}"]
+            for col, text in enumerate(cells):
+                item = QTableWidgetItem(text)
+                item.setTextAlignment(Qt.AlignCenter if col else Qt.AlignLeft | Qt.AlignVCenter)
+                if not current:
+                    item.setForeground(QColor(PALETTE["disabled_fg"]))     # not in the latest race
+                elif row == 0:
+                    item.setForeground(QColor(PALETTE["warn"]))            # weakest current uma
+                self.stats_table.setItem(row, col, item)
+        self.stats_note.setText(f"{len(races)} race(s) read. Latest race total: {latest}. "
+                                "Weakest current uma in orange; greyed umas were not in the latest race.")
 
     def _fill_history(self):
         want = {1: "team_trials", 2: "independent_run"}.get(self.history_filter.currentIndex())
@@ -511,6 +698,10 @@ class MainWindow(QMainWindow):
         action = store.action("daily_shop")
         store.save("daily_shop", action["enabled"], dict(action["settings"], **{key: on}))
         self.refresh_missing()             # the pictures a run needs depend on what is ticked
+
+    def _save_agenda_name(self, text):
+        action = store.action("independent_run")
+        store.save("independent_run", action["enabled"], dict(action["settings"], agenda=text.strip()))
 
     def _refresh_key_buttons(self):
         for action, btn in self.key_buttons.items():
@@ -542,6 +733,8 @@ class MainWindow(QMainWindow):
             self._fill_skills()                 # a scan may have changed the list since the page was built
         elif index == 3:
             self._fill_history()
+        elif index == 4:
+            self._fill_stats()
         for i, btn in enumerate(self.screen_buttons):
             btn.setObjectName("railactive" if i == index else "rail")
             for w in (btn, *btn.findChildren(QLabel)):      # the labels take their colour from the button's name
@@ -746,18 +939,22 @@ class MainWindow(QMainWindow):
     # ---------------- rail ----------------
     def _build_rail(self):
         layout = QVBoxLayout(self.rail)
-        layout.setContentsMargins(0, 40, 0, 0)
+        layout.setContentsMargins(0, 40, 0, 16)
         layout.setSpacing(8)
         self.menu_open = False
         self.rail_items = []                  # (button, label widget, icon widget, icon name)
-        for icon, label in (("Menu", "Menu"), ("Main", "Main"), ("Check", "History"),
-                            ("Play", "Skills"), ("Settings", "Settings")):
+        for icon, label in (("Menu", "Menu"), ("Main", "Main"), ("Play", "Skills"),
+                            ("Check", "History"), ("Stats", "Stats"), ("Changelog", "Changes"), ("Settings", "Settings")):
+            if label == "Settings":
+                layout.addStretch(1)              # Settings sits at the bottom, apart from the screens you move between
             btn = QPushButton(objectName="rail")
             btn.setCursor(Qt.PointingHandCursor)
             btn.setFixedHeight(48)
+            btn.setAccessibleName(label)          # the visible text is a child label, so the button needs its own name
+            btn.setFocusPolicy(Qt.TabFocus)       # the focus ring shows for the Tab key only, not after a mouse click
             inner = QHBoxLayout(btn)
             inner.setContentsMargins(16, 0, 16, 0)
-            inner.setSpacing(16)              # the gap between icon and text, the same on every tab
+            inner.setSpacing(12)              # the gap between icon and text, the same on every tab
             icon_lbl, text_lbl = QLabel(), QLabel(label)
             icon_lbl.setFixedSize(24, 24)     # a fixed slot, so the text starts at the same place on every tab
             icon_lbl.setAlignment(Qt.AlignCenter)
@@ -768,14 +965,14 @@ class MainWindow(QMainWindow):
             layout.addWidget(btn)
             self.rail_items.append((btn, text_lbl, icon_lbl, icon))
         self.rail_items[0][0].clicked.connect(self.toggle_menu)
-        self.screen_buttons = [self.rail_items[1][0], self.rail_items[4][0], self.rail_items[3][0], self.rail_items[2][0]]   # main, settings, skills, history: same order as self.pages
-        self.rail_items[2][0].clicked.connect(lambda _checked=False: self._show_screen(3))
-        self.rail_items[1][0].clicked.connect(lambda _checked=False: self._show_screen(0))
-        self.rail_items[4][0].clicked.connect(lambda _checked=False: self._show_screen(1))
-        self.rail_items[3][0].clicked.connect(lambda _checked=False: self._show_screen(2))
+        pages = {"Main": 0, "Settings": 1, "Skills": 2, "History": 3, "Stats": 4, "Changes": 5}   # label -> index in self.pages
+        self.screen_buttons = [None] * len(pages)                  # same order as self.pages
+        for btn, text_lbl, _icon, _name in self.rail_items[1:]:
+            page = pages[text_lbl.text()]
+            self.screen_buttons[page] = btn
+            btn.clicked.connect(lambda _checked=False, p=page: self._show_screen(p))
         self._paint_rail()
         self._show_screen(0)
-        layout.addStretch(1)
 
     def _paint_rail(self):
         for btn, text_lbl, _icon, _name in self.rail_items:
@@ -822,8 +1019,8 @@ class MainWindow(QMainWindow):
             pct = 0
         else:
             pct = min(steps_done / total, 0.99)
-        colour = TASK_BAD if status == "failed" else PALETTE["muted"] if status == "skipped" else TASK_GOOD
-        bar_colour = TASK_BAD if status == "failed" else PALETTE["accent"]
+        colour = PALETTE["task_bad"] if status == "failed" else PALETTE["muted"] if status == "skipped" else PALETTE["task_good"]
+        bar_colour = PALETTE["task_bad"] if status == "failed" else PALETTE["accent"]
 
         card = QFrame(objectName="resolved" if done else "card")
         cl = QVBoxLayout(card)
@@ -1080,6 +1277,8 @@ class MainWindow(QMainWindow):
         self.stop_event.clear()
         self.skip_event.clear()
         self.pause_event.clear()
+        self.run_error = None
+        self.task_state = {}                  # so the summary counts only this run
         self.start_btn.setEnabled(False)
         self.stop_btn.setEnabled(True)
         self.skip_btn.setEnabled(True)
@@ -1091,6 +1290,7 @@ class MainWindow(QMainWindow):
         self.worker.log.connect(self.log)
         self.worker.progress.connect(self._on_progress)
         self.worker.step.connect(self._on_step)
+        self.worker.failed.connect(self._on_failed)
         self.worker.finished.connect(self._on_finished)
         self.worker.start()
 
@@ -1125,6 +1325,18 @@ class MainWindow(QMainWindow):
         self.task_state[name] = (done, total, status)
         self._refresh_tasks()
 
+    def _on_failed(self, reason):
+        self.run_error = reason[:80]
+        if not self.log_visible:
+            self.toggle_log()                 # the traceback is in the log, so make sure it can be seen
+
+    def _run_summary(self):
+        if self.run_error:
+            return f"Run stopped: {self.run_error}. See log."
+        states = [s for _d, _t, s in self.task_state.values()]
+        parts = [f"{states.count(k)} {k}" for k in ("done", "failed", "skipped") if states.count(k)]
+        return ("Stopped" if self.stop_event.is_set() else "Finished") + (": " + ", ".join(parts) if parts else "")
+
     def _on_finished(self):
         for n, (d, t, s) in list(self.task_state.items()):      # a stopped run leaves no row 'running'
             if s == "running":
@@ -1135,7 +1347,7 @@ class MainWindow(QMainWindow):
         self.pause_event.clear()
         self.pause_btn.setText("Pause")
         self.pause_btn.setEnabled(False)
-        self.status_lbl.setText("Ready")
+        self.status_lbl.setText(self._run_summary())
         self.refresh_status()
         self.refresh_missing()
         self._refresh_tasks()
@@ -1146,10 +1358,9 @@ class MainWindow(QMainWindow):
 def main():
     app = QApplication.instance()
     load_fonts()
-    app.setStyleSheet(STYLE)
     win = MainWindow()
     win.show()
-    dark_title_bar(win)
+    dark_title_bar(win, win.theme not in LIGHT_THEMES)
     sys.exit(app.exec())
 
 

@@ -16,6 +16,7 @@ SEED_ACTIONS = [
         "info": {
             "description": "Daily runs",
             "options": {"race": ["moonlight_sho", "jupiter_cup"], "races_at_once": [1, 2, 3, 4, 5, 6]},
+            "suggested": ["daily_sale_1", "daily_sale_2", "daily_sale_3"],   # pictures of "1/2/3 daily shop" on the Daily Sale popup
             # reach the Daily Programs screen (shows the Daily Races card with its counter)
             "navigate": [
                 # starts from the Home screen: tap the Race tab
@@ -51,8 +52,13 @@ SEED_ACTIONS = [
                 {"type": "tap", "template": "race_close_btn", "timeout": 15},
                 # the Daily Sale pop-up can appear after this race -> Cancel it (skipped if it doesn't show);
                 # the watch keeps looking for it if it turns up late, until we are back home
-                {"type": "popup_watch", "on": True},
-                {"type": "tap", "template": "daily_sale_cancel_btn", "timeout": 8, "optional": True},
+                {"type": "popup_watch", "on": True, "unless": "sales_done"},
+                {"type": "if_visible", "template": "daily_sale_cancel_btn", "wait": 8, "unless": "sales_done",
+                 "label": "Daily Sale popup: note how many sales it shows, then cancel it (only if it appears)",
+                 "steps": [
+                     {"type": "note_sale"},
+                     {"type": "tap", "template": "daily_sale_cancel_btn", "timeout": 5, "optional": True},
+                 ]},
             ],
             # race list -> home screen via the Home tab in the bottom bar;
             # "navigate" then runs again to reach the Daily Programs screen for the done check
@@ -139,8 +145,13 @@ SEED_ACTIONS = [
                 {"type": "tap", "template": "legend_next_btn", "timeout": 20, "after": 2.0},
                 {"type": "tap", "template": "legend_next_btn", "timeout": 20, "after": 2.0},
                 # Daily Sale pop-up can appear after a legend race too -> Cancel it if it shows
-                {"type": "popup_watch", "on": True},
-                {"type": "tap", "template": "daily_sale_cancel_btn", "timeout": 10, "after": 2.0, "optional": True},
+                {"type": "popup_watch", "on": True, "unless": "sales_done"},
+                {"type": "if_visible", "template": "daily_sale_cancel_btn", "wait": 10, "unless": "sales_done",
+                 "label": "Daily Sale popup: note how many sales it shows, then cancel it (only if it appears)",
+                 "steps": [
+                     {"type": "note_sale"},
+                     {"type": "tap", "template": "daily_sale_cancel_btn", "timeout": 5, "after": 2.0, "optional": True},
+                 ]},
             ],
             # Home tab in the bottom bar, then "navigate" is repeated for the done check
             "back": [
@@ -159,7 +170,8 @@ SEED_ACTIONS = [
         "order_idx": 4,
         "enabled": 0,                  # off by default: it spends 30 TP, so the user opts in
         "settings": {
-            # which saved agenda ("My Agendas" list) to load; uses template agenda_<name>.png
+            # which saved agenda ("My Agendas" list) to load: its name as the game shows it, read by OCR.
+            # It is typed on the Settings page.
             "agenda": "maxverstap",
             # finished run: spend the leftover skill points on skills (Complete Career screen -> Skills) before
             # completing the career
@@ -167,7 +179,7 @@ SEED_ACTIONS = [
         },
         "info": {
             "description": "Independent career",
-            "dynamic_options": {"agenda": "available_agendas"},
+            "settings_page": ["agenda"],
             "phase_titles": {"run_steps": "Step"},
             "run_steps": [
                 # --- home -> Career -> scenario / trainee / legacy ---------------------------------
@@ -267,7 +279,7 @@ SEED_ACTIONS = [
                 {"type": "tap", "template": "ind_agenda_edit_btn", "timeout": 10, "after": 1.2},
                 {"type": "tap", "template": "ind_my_agendas_btn", "timeout": 10, "after": 1.2},
                 # find the agenda's name in the list (scrolls up/down if needed) and tap the Load List below it
-                {"type": "tap_below", "anchor": "agenda_{agenda}", "template": "ind_load_list_btn", "timeout": 2,
+                {"type": "tap_below", "anchor_text": "{agenda}", "template": "ind_load_list_btn", "timeout": 4,
                  "after": 1.2, "scroll": {"x": 553, "from_y": 800, "to_y": 520, "tries": 8}},
                 {"type": "tap", "template": "ind_close_btn", "timeout": 10, "after": 1.2},
                 # --- start ---------------------------------------------------------------------------
@@ -277,7 +289,7 @@ SEED_ACTIONS = [
                 # --- "Training..." screen: menu button (bottom right) -> Menu -> To Home ---------------
                 {"type": "expect_screen", "screen": "ind_training", "timeout": 10},
                 {"type": "tap", "template": "ind_menu_btn", "timeout": 10, "after": 1.5},
-                {"type": "tap", "template": "ind_to_home_btn", "timeout": 10, "delay": 0.5, "after": 2.0},
+                {"type": "tap", "template": "ind_to_home_btn", "timeout": 10, "after": 2.0},
             ],
         },
     },
@@ -416,6 +428,8 @@ SEED_ACTIONS = [
             "description": "Team Trials",
             "options": {"opponent": ["weak", "medium", "strong"], "races": [1, 2, 3, 4, 5]},
             "repeat_from": 6,                  # extra races start at step 7 (Select Opponent): Race Again brings us back there
+            # pictures the Race History loop needs, which no step names directly; listed so the Start warning shows them
+            "suggested": ["team_score_info_btn", "score_info_close_btn"],
             "phase_titles": {"run_steps": "Step"},
             "run_steps": [
                 # --- Home -> Race tab, then the Team Trials card ------------------------------------------------
@@ -446,8 +460,7 @@ SEED_ACTIONS = [
                 # --- race screen: the green button at the bottom starts the races ------------------------------
                 {"type": "tap", "template": "team_see_result_btn", "timeout": 10, "after": 1.5},
                 # --- races play: tap the fast-forward button (skips ahead) or just wait for RACE FINISHED -----
-                {"type": "tap", "template": "team_skip_btn", "timeout": 8, "optional": True, "after": 1.0,
-                 "delay": 0.25},                  # click 0.15s sooner than the usual 0.4s after the button is spotted
+                {"type": "tap", "template": "team_skip_btn", "timeout": 8, "optional": True, "after": 1.0},
                 {"type": "wait", "template": "team_race_finished", "timeout": 180},
                 {"type": "tap", "template": "team_finished_next_btn", "timeout": 10, "after": 2.5},
                 {"type": "tap_xy", "x": 553, "y": 540, "after": 1.0},
@@ -461,8 +474,13 @@ SEED_ACTIONS = [
                      {"type": "tap_xy", "x": 553, "y": 540, "after": 1.5},
                  ]},
                 # --- the Daily Sale popup can show here -> Cancel (skipped if it doesn't) ------------------------
-                {"type": "popup_watch", "on": True, "steps": [
-                    {"type": "tap", "template": "daily_sale_cancel_btn", "timeout": 3, "optional": True},
+                {"type": "popup_watch", "on": True, "unless": "sales_done", "steps": [
+                    {"type": "if_visible", "template": "daily_sale_cancel_btn", "wait": 3,
+                     "label": "Daily Sale popup: note how many sales it shows, then cancel it (only if it appears)",
+                     "steps": [
+                         {"type": "note_sale"},
+                         {"type": "tap", "template": "daily_sale_cancel_btn", "timeout": 5, "optional": True},
+                     ]},
                 ]},
                 {"type": "if_visible", "template": "team_race_again_btn", "negate": True, "wait": 2,
                  "label": "tap Next only if Race Again is not on screen",
@@ -482,6 +500,14 @@ SEED_ACTIONS = [
                 {"type": "tap", "template": "team_result_next_btn", "timeout": 15, "after": 2.0, "unless": "more_races"},
                 # --- WINNINGS popup (comes after the result page's Next; only when a gift box was won): note the carats, then Next --
                 # --- back to the home screen via the (unselected) Home tab ---------------------------------------
+                # --- Team Stats step 1: open Race History and close it. Both optional, so a missing picture
+                #     or a different screen never breaks the run.
+                {"type": "sleep", "seconds": 2.0, "unless": "more_races"},     # let the Team Trials page settle: a tap during the slide-in is ignored
+                {"type": "tap", "template": "team_history_btn", "timeout": 6, "optional": True, "unless": "more_races"},
+                {"type": "sleep", "seconds": 1.5, "unless": "more_races"},     # let the history dialog open
+                {"type": "read_history", "optional": True, "unless": "more_races"},
+                {"type": "collect_score_infos", "optional": True, "unless": "more_races"},
+                {"type": "tap", "template": "race_history_close_btn", "timeout": 6, "optional": True, "after": 1.2, "unless": "more_races"},
                 {"type": "tap", "template": "home_btn_unselected", "timeout": 10, "fallback_xy": [553, 1010], "unless": "more_races"},
             ],
         },

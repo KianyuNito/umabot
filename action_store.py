@@ -130,3 +130,12 @@ class ActionStore:
     def set_app_setting(self, key, value):
         with self._conn() as c:
             c.execute("INSERT OR REPLACE INTO app_settings VALUES(?,?)", (key, value))
+
+    # ---------------- daily counters ----------------
+    def count_today(self, key):
+        """How many times `key` was counted today (0 on a new day)."""
+        day, _, n = self.app_setting(key).partition(":")
+        return int(n) if day == self._today() and n.isdigit() else 0
+
+    def add_today(self, key, n):
+        self.set_app_setting(key, f"{self._today()}:{self.count_today(key) + n}")

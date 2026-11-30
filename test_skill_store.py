@@ -12,7 +12,7 @@ ROWS = [("Corner Recovery", 1, 100, "[]", 1, 1), ("Corner Recovery", 2, 150, "[]
 
 class SkillStoreTest(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.path = Path(tmp.name) / "skills.db"
         self.store = SkillStore(self.path)

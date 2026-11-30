@@ -155,6 +155,8 @@ def _next_target(game, known, queue, seen=None, noplus=None):
             seen.add(r["name"])
         if r["name"] not in queue:
             continue
+        if queue[r["name"]][0][0] == 0:     # a prerequisite on its own row: its gold skill selects it, never tap it
+            continue
         row_y = r["cost_y"] * hh
         near = [c for c in plus if abs(c[1] - row_y) <= PLUS_TOLERANCE * hh]
         if near:
@@ -201,6 +203,12 @@ def plan_skills(game, log, check_stop, sleep, apt, db_path, notes, must_buy=()):
         raise PlanFailed("the scan did not reach the bottom of the list; nothing was bought")
     if points is None:
         raise PlanFailed("could not read the skill points")
+    again, _, _ = _points(game, sleep)             # the scan read it only once
+    if again is None:
+        raise PlanFailed("could not read the skill points")
+    if again != points:
+        log(f"    skill points read {points} in the scan, {again} on re-read; using {again}")
+    points = again
     log(f"    skill points: {points}")
 
     # 2. plan from this scan
@@ -225,29 +233,19 @@ def plan_skills(game, log, check_stop, sleep, apt, db_path, notes, must_buy=()):
     bought = 0
     seen, noplus = set(), set()
 
-    # Look at the screen again before every tap: buying a skill can move the rows below it.
-    # Don't trust the scan's drag length: measure one page here, so a short last page in the scan
-    # cannot make this phase skip rows. The scan left the list at the bottom, so go up first.
-    sc.go_to_top(None, io)
-    _, moved, shift, err = sc.scroll(None, True, scale, io)
-    if not moved:                                   # lagged frame (or a list shorter than one page): retry once
-        _, moved, shift, err = sc.scroll(None, True, scale, io)
-    if moved and err <= sc.SHIFT_MAX_ERR and shift > 0.03:
-        scale = max(0.4, min(1.0, scale * sc.SHIFT_TARGET / shift))
-        log(f"    buy pass drag {scale:.2f} (test page moved {shift * 100:.0f}%)")
-    elif not moved:
-        log(f"    buy pass drag {scale:.2f} (list did not move: shorter than one page, keeping the scan's value)")
-    else:
-        log(f"    buy pass drag {scale:.2f} (movement unreadable, keeping the scan's value)")
+    # The scan left the list at the bottom, so buy on the way back up: no trip to the top, and a purchase
+    # only moves the rows below it, which are already done. Look at the screen again before every tap.
+    # `scale` is the scan's full-page drag length. A retry pass walks the other way.
+    log(f"    buy pass drag {scale:.2f} (from the scan)")
     for attempt in range(3):
-        sc.go_to_top(None, io)
+        down = attempt % 2 == 1                     # pass 1 goes up from the bottom, pass 2 down, pass 3 up
         for _ in range(MAX_PAGES * MAX_TAPS_PER_PAGE):
             check_stop()
             if not queue:
                 break
             target = _next_target(game, known, queue, seen, noplus)
             if target is None:
-                _, moved, _, _ = sc.scroll(None, True, scale, io)   # the scanner's own: one page down
+                _, moved, _, _ = sc.scroll(None, down, scale, io)   # the scanner's own: one page along
                 if not moved:
                     break
                 continue
@@ -265,7 +263,7 @@ def plan_skills(game, log, check_stop, sleep, apt, db_path, notes, must_buy=()):
         if not queue:
             break
         log(f"    pass {attempt + 1}: {sum(len(v) for v in queue.values())} purchase(s) still to make "
-            f"({', '.join(sorted(queue))}); back to the top for another pass")
+            f"({', '.join(sorted(queue))}); walking back the other way for another pass")
 
     if queue and bought == 0:
         log("    no skills were bought; nothing is selected in the game")

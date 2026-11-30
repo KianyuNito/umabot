@@ -6,6 +6,7 @@ umabot engine (PC version, Windows only)
 - Stores actions (info = how, settings = user choices) and a daily checklist in SQLite
 """
 import datetime
+import difflib
 import json
 import threading
 import time
@@ -20,7 +21,7 @@ from config import (
     POPUP_TEMPLATES, POPUP_GRACE, CLICK_DELAY, STOP_KEY,
     ITEM_KEYS, MAX_ITEMS,
 )
-from vision import (load_template, best_score, find,
+from vision import (load_template, best_score, find, find_text,
                     find_all, detect_screen, read_count, screen_label)
 from app_store import store, catalog
 from window import GameWindow, GameNotFound, FocusFailed
@@ -102,6 +103,10 @@ def _step_templates(steps, settings, names, include_off=False):
                     names.add(t.format(**settings))
                 except KeyError:
                     names.add(t)
+        if st.get("type") == "expect_screen" and st.get("screen"):
+            names.add(f"screen_{st['screen']}")      # screen markers count as needed templates too
+        for t in st.get("also", []):
+            names.add(t)      # alternate pictures of an if_visible step
         for key, t in st.get("anchors", {}).items():             # only the items ticked in Settings
             if include_off or settings.get(key):
                 names.add(t)
@@ -142,11 +147,43 @@ def missing_templates():
 
 STILL_MEAN_DIFF = 0.5   # mean pixel change below this means the list did not move
 
+def uma_names():
+    """{lower case: name} from uma_names.txt, one name per line, next to the exe. No file: {} and names are saved as read."""
+    path = BASE / "uma_names.txt"
+    if not path.exists():
+        return {}
+    return {n.lower(): n for n in map(str.strip, path.read_text(encoding="utf-8-sig").splitlines()) if n}
+
+
+def snap_names(info, known):
+    """Rename the names in `info` to the spelling in `known` ({lower case: name}). Returns the names that match nothing."""
+    unmatched = []
+    for n in list(info):
+        if not known or n.startswith("unknown"):
+            continue
+        hit = difflib.get_close_matches(n.lower(), known, n=1, cutoff=0.8)
+        if hit:
+            info[known[hit[0]]] = info.pop(n)
+        else:
+            unmatched.append(n)
+    return unmatched
+
+
 def screens_still(before, after):
     return before.shape == after.shape and float(cv2.absdiff(before, after).mean()) < STILL_MEAN_DIFF
 
 def list_moved(before, after):
     return not screens_still(before, after)
+
+
+def prune_debug(keep=30):
+    """Delete all but the newest `keep` pictures in debug\\ so the folder cannot grow forever."""
+    pics = sorted(DEBUG_DIR.glob("*.png"), key=lambda p: p.stat().st_mtime, reverse=True)
+    for p in pics[keep:]:
+        try:
+            p.unlink()
+        except OSError:
+            pass                                # e.g. the picture is open in a viewer: leave it, never fail a run over cleanup
 
 
 class Runner:
@@ -162,6 +199,7 @@ class Runner:
         self.popup_watch = False  # True between the end of a race and getting back home (see POPUP_TEMPLATES)
         self.titles = {}          # phase -> title, same names as the "start at" list
         self.notes = []           # things recorded during the action (e.g. carats earned), added to its result
+        self.ticked = 0           # rows ticked by the last tick_rows (the daily shop counts them as bought)
         self.action = ""          # name of the action running now, written to carats.csv
         self.apt = None          # aptitude letters read on the Complete Career screen (skill plan)
         self._path, self._title = [], ""   # step number(s) being run, for the log
@@ -197,13 +235,13 @@ class Runner:
             self.check_stop()
             time.sleep(max(0, min(0.1, end - self.now())))
 
-    def wait_for(self, template, timeout, poll=0.2):
+    def wait_for(self, template, timeout, poll=0.2, finder=find):
         start = self.now()
         end = start + timeout
         while self.now() < end:
             self.check_stop()
             shot = self.game.screenshot()
-            hit = find(shot, template)
+            hit = finder(shot, template)
             if hit:
                 return hit
             # what we want isn't there yet: if it has been a while, a known popup may be covering it
@@ -241,10 +279,22 @@ class Runner:
                 return True
         return False
 
+    def note_sale(self):
+        """The Daily Sale popup is on screen: see which "1/2/3 daily shop" picture matches, add that many to today's count."""
+        shot = self.game.screenshot()
+        scores = {k: best_score(shot, k) for k in SALE_COUNTS if catalog.exists(k)}
+        best = max(scores, key=scores.get, default=None)
+        if best is None or not find(shot, best):
+            self.log("    daily sale popup: number pictures not captured or not matched, nothing noted")
+            return
+        store.add_today("sales_seen", SALE_COUNTS[best])
+        self.log(f"    {SALE_COUNTS[best]} daily sale(s) noted, {store.count_today('sales_seen')} of {DAILY_SHOP_MAX} seen today")
+
     def save_debug(self, label):
         DEBUG_DIR.mkdir(exist_ok=True)
         path = DEBUG_DIR / f"{int(time.time())}_{label}.png"
         cv2.imwrite(str(path), self.game.screenshot())
+        prune_debug()
         self.log(f"    debug screenshot saved: debug\\{path.name}")
 
     def scrollbar_state(self, bar_x, y1=200, y2=812):
@@ -266,11 +316,12 @@ class Runner:
         return (x0 + col, y1 + int(rows_thumb.min()), y1 + int(rows_thumb.max()),
                 y1 + int(rows_track.min()), y1 + int(rows_track.max()))
 
-    def drag_scrollbar_to_bottom(self, bar_x, tries=4):
+    def drag_scrollbar_to_bottom(self, bar_x, tries=4, y1=200, y2=812):
         """Grab the scroll bar's handle and pull it to the end of its groove. Nothing in the list is pressed, so
-        item icons / info buttons can't be tapped by accident. False = no scroll bar found (caller falls back)."""
+        item icons / info buttons can't be tapped by accident. False = no scroll bar found (caller falls back).
+        y1, y2 = the part of the screen searched for the bar: it must cover the whole groove."""
         for i in range(tries):
-            st = self.scrollbar_state(bar_x)
+            st = self.scrollbar_state(bar_x, y1, y2)
             if st is None:
                 return False
             x, t0, t1, k0, k1 = st
@@ -282,7 +333,18 @@ class Runner:
             self.sleep(0.7)
         return False
 
-    def scroll_find(self, template, sc):
+    def drag_scrollbar_to(self, bar_x, frac, y1=200, y2=812):
+        """Drag the scroll bar's handle to frac of its groove (0 = top, 1 = end). False = no scroll bar found."""
+        st = self.scrollbar_state(bar_x, y1, y2)
+        if st is None:
+            return False
+        x, t0, t1, k0, k1 = st
+        goal = k0 + (t1 - t0) // 2 + int(frac * (k1 - k0 - (t1 - t0)))
+        self.game.drag(x, (t0 + t1) // 2, x, goal, duration=0.5)
+        self.sleep(0.7)
+        return True
+
+    def scroll_find(self, template, sc, finder=find):
         """Look for a template by scrolling the list: up first (to the top), then down (to the bottom).
 
         Stops a direction when the screen stops changing, i.e. the end of the list was reached.
@@ -296,7 +358,7 @@ class Runner:
                 self.game.drag(x, y1, x, y2)
                 self.sleep(0.8)
                 after = self.game.screenshot()
-                hit = find(after, template)
+                hit = finder(after, template)
                 if hit:
                     return hit
                 if screens_still(before, after):
@@ -364,6 +426,14 @@ class Runner:
             plan_skills(self.game, self.log, self.check_stop, self.sleep,
                         self.apt, str(BASE / "skills.db"), self.notes,
                         store.app_setting("must_buy", "").splitlines())
+        elif kind == "note_sale":
+            self.note_sale()
+        elif kind == "read_history":
+            self.read_history()
+        elif kind == "read_score_info":
+            self.score_info = self.read_score_info()
+        elif kind == "collect_score_infos":
+            self.collect_score_infos()
         elif kind == "record_carats":
             self.record_carats(template, step.get("crop"), step.get("label", "the finished run"))
         elif kind == "tick_rows":
@@ -406,6 +476,7 @@ class Runner:
                 return
             if not hit:
                 if optional:
+                    self.log(f"    '{template}' not found within {timeout}s: skipping this optional step")
                     return
                 self.save_debug(f"fail_{template}")
                 raise StepFailed(f"'{template}' not found within {timeout}s"
@@ -473,11 +544,16 @@ class Runner:
                 self.log(f"    ('{template}' not on screen, skipping those steps)")
         elif kind == "tap_below":
             # find the anchor (e.g. an agenda's name), then tap the nearest `template` button just below it
-            anchor = step["anchor"].format(**settings)
+            if "anchor_text" in step:                   # the anchor is words on screen, read by OCR (no picture)
+                anchor = step["anchor_text"].format(**settings)
+                finder = find_text
+            else:                                       # the anchor is a picture
+                anchor = step["anchor"].format(**settings)
+                finder = find
             sc, max_dy = step.get("scroll"), step.get("max_dy", 200)
-            hit = self.wait_for(anchor, timeout)
+            hit = self.wait_for(anchor, timeout, finder=finder)
             if not hit and sc:
-                hit = self.scroll_find(anchor, sc)
+                hit = self.scroll_find(anchor, sc, finder=finder)
             target = None
             if hit:
                 nudges, prev, lost_retry = 0, None, False
@@ -486,7 +562,7 @@ class Runner:
                     if nudges and prev is not None and screens_still(prev, screen):
                         self.log("    reached the bottom of the list")
                         break
-                    a = find(screen, anchor)
+                    a = finder(screen, anchor)
                     if a:
                         below = [b for b in find_all(screen, template) if 0 < b[1] - a[1] <= max_dy]
                         if below:
@@ -502,14 +578,14 @@ class Runner:
                             continue
                     elif sc and not lost_retry:
                         lost_retry = True                # the name scrolled out of view: find it again
-                        if not self.scroll_find(anchor, sc):
+                        if not self.scroll_find(anchor, sc, finder=finder):
                             break
                         continue
                     self.sleep(0.6)
             if not target:
                 if optional:
                     return
-                self.save_debug(f"fail_{anchor}")
+                self.save_debug("fail_" + "".join(c if c.isalnum() else "_" for c in anchor))
                 raise StepFailed(f"no '{template}' found below '{anchor}'")
             self.game.tap(target[0], target[1])
             self.sleep(step.get("after", 0.4))
@@ -587,6 +663,7 @@ class Runner:
                 self.log("    reached the bottom of the list")
                 break
         self.log(f"    ticked {ticked} row(s)")
+        self.ticked = ticked
         self.notes.append(f"{ticked} item(s) ticked")
         if ticked == 0:
             raise AlreadyDone(step.get("detail", "nothing to tick"))
@@ -644,6 +721,264 @@ class Runner:
         self.log(f"    picked {tapped} row(s)")
         self.notes.append(f"{tapped} skill(s) picked")
 
+    def _append_history_csv(self, rows):
+        """Append each race to race_history.csv once (skips timestamps already in the file)."""
+        path = BASE / "race_history.csv"
+        seen = set()
+        if path.exists():
+            with open(path, encoding="utf-8") as f:
+                seen = {line.split(",", 1)[0] for line in f.read().splitlines()[1:] if line}
+        new = not path.exists()
+        with open(path, "a", encoding="utf-8") as f:
+            if new:
+                f.write("timestamp,team_total\n")
+            for ts, total in rows.items():
+                if ts not in seen and total:
+                    f.write(f"{ts},{total}\n")
+
+    def read_score_info(self, bar_x=832):
+        """Score Info (one race): read every uma's name and points. Reads only, presses no button.
+
+        Reads the top of the list, drags the scroll bar to the end, reads again, and keeps each name once.
+        Returns {name: points} and logs the total so it can be checked against the team total."""
+        import re
+        from vision import ocr_lines_with_boxes
+        pts_re = re.compile(r"(\d{1,3}(?:\s*[,.]\s*\d{3})+)")           # a points number; "pts" and the icon after it are ignored
+        found = {}
+
+        shots = []                                              # frames kept so a short read can be redone
+
+        def read_visible(label=None, shot=None, retry=False):
+            if shot is None:
+                shot = self.game.screenshot()
+                shots.append(shot)
+            lines = ocr_lines_with_boxes(shot)
+            missing_pts = []
+            if label:
+                self.log(f"    score info OCR, {label} of list (y, x, text):")
+                for t, lx, ly in sorted(lines, key=lambda l: l[2]):
+                    self.log(f"      y={int(ly):>4} x={int(lx):>4}  {t}")
+            for text, x, y in lines:
+                m = pts_re.search(text)
+                if not m:
+                    continue
+                digits = re.sub(r"\D", "", m.group(1))
+                if not digits:
+                    continue
+                name = " ".join(text[:m.start()].split())      # name and points read as one line
+                if not name:
+                    # name and points read as separate lines: the name is the left-hand line on the same row
+                    same_row = [(t, ty) for t, tx, ty in lines
+                                if abs(ty - y) <= 15 and 400 < tx < 520 and not pts_re.search(t)]
+                    if same_row:
+                        name = " ".join(min(same_row, key=lambda r: abs(r[1] - y))[0].split())
+                    elif retry:
+                        continue                                # a re-read only fills gaps, it never guesses a name
+                    else:
+                        name = f"unknown ({int(digits):,})"
+                        missing_pts.append(f"{int(digits):,} (no name)")
+                if name not in found:
+                    found.pop(f"unknown ({int(digits):,})", None)   # this row was read without its name before
+                    found[name] = int(digits)
+            if missing_pts and not retry:
+                DEBUG_DIR.mkdir(exist_ok=True)
+                path = DEBUG_DIR / f"{int(time.time())}_score_info_{label or 'read'}.png"
+                cv2.imwrite(str(path), shot)
+                self.log(f"    score info: lost part of a row {missing_pts}; the frame OCR read is saved as debug\\{path.name}")
+
+        read_visible("top")
+        if self.drag_scrollbar_to_bottom(bar_x, y1=100, y2=945):    # whole groove, like the history list
+            read_visible("bottom")
+        else:
+            self.log("    score info: scroll bar not found, reading the top of the list only")
+
+        def shifted(img, dx, dy):                                # the same picture moved right dx, down dy
+            if dy:
+                img = np.vstack([np.repeat(img[:1], dy, axis=0), img[:-dy]])
+            if dx:
+                img = np.hstack([np.repeat(img[:, :1], dx, axis=1), img[:, :-dx]])
+            return img
+
+        for shot in list(shots):                                 # a row was lost: read the same frames again, nudged
+            for dx, dy in ((0, 1), (0, 2), (2, 2)):
+                if len(found) >= 15:
+                    break
+                before = set(found)
+                read_visible(shot=shifted(shot, dx, dy), retry=True)
+                if set(found) != before:
+                    self.log(f"    score info: recovered {sorted(set(found) - before)} by moving the frame {dx}px right, {dy}px down")
+        if len(found) < 15 and self.drag_scrollbar_to(bar_x, 0.25, y1=100, y2=945):   # still short: look at another part of the list
+            before = set(found)
+            read_visible("quarter")
+            self.log(f"    score info: the quarter read added {sorted(set(found) - before)}")
+        if len(found) < 15:
+            DEBUG_DIR.mkdir(exist_ok=True)
+            for i, shot in enumerate(shots):
+                cv2.imwrite(str(DEBUG_DIR / f"{int(time.time())}_score_info_short_{i}.png"), shot)
+            self.log(f"    score info: only {len(found)} uma(s); the frames are saved in debug\\ as score_info_short_*.png")
+        total = sum(found.values())
+        self.log(f"    score info: {len(found)} uma(s), points add up to {total:,}")
+        for name, pts in found.items():
+            self.log(f"      kept: {name} = {pts:,}")
+        return found
+
+    def _history_rows(self, screen, dump=False):
+        """The Race History rows on this screenshot as [(y, team total)]. A row is a line with 'NNN pts'.
+        OCR does not return lines top to bottom, so only the y values are trusted, never the order."""
+        import re
+        from vision import ocr_lines_with_boxes
+        pts_re = re.compile(r"(\d[\d,.\s]*?)\s*pts", re.IGNORECASE)     # allows "831 ,843 pts"
+        lines = ocr_lines_with_boxes(screen)
+        if dump:
+            self.log("    history OCR (text @y): " + " | ".join(f"{t} @{int(y)}" for t, _x, y in lines))
+        out = []
+        for text, _x, y in lines:
+            m = pts_re.search(text)
+            digits = re.sub(r"\D", "", m.group(1)) if m else ""
+            if digits:
+                out.append((y, int(digits)))
+        return out
+
+    def scroll_history_top(self, bar_x=832, tries=10):
+        """Drag the history's scroll bar back to the top of its groove."""
+        for _ in range(tries):
+            st = self.scrollbar_state(bar_x, 100, 945)      # the history bar is longer than the default search window
+            if st is None:
+                return False
+            x, t0, t1, k0, k1 = st
+            if t0 - k0 <= 6:
+                return True
+            self.game.drag(x, (t0 + t1) // 2, x, max(0, k0 - 20), duration=0.5)
+            self.sleep(0.7)
+        return False
+
+    def _score_rows(self):
+        """score_info.csv as [(race key, uma name)], oldest first; empty if the file isn't there."""
+        path = BASE / "score_info.csv"
+        if not path.exists():
+            return []
+        with open(path, encoding="utf-8") as f:
+            return [tuple(line.split(",")[:2]) for line in f.read().splitlines()[1:] if line]
+
+    def _saved_scores(self):
+        """Race keys (the team total) already in score_info.csv."""
+        return {key for key, _name in self._score_rows()}
+
+    def _last_roster(self):
+        """The uma names of the newest race in score_info.csv (empty if there is none)."""
+        rows = self._score_rows()
+        return {name for key, name in rows if key == rows[-1][0]} if rows else set()
+
+    def _append_score_csv(self, ts, info):
+        """Append one race's umas to score_info.csv (skipped if this race's team total is already there)."""
+        path = BASE / "score_info.csv"
+        if ts in self._saved_scores():
+            return
+        new = not path.exists()
+        with open(path, "a", encoding="utf-8") as f:
+            if new:
+                f.write("team_total,uma,points\n")
+            for name, pts in info.items():
+                f.write(f"{ts},{name},{pts}\n")
+
+    def collect_score_infos(self, bar_x=832):
+        """Race History is open: open each race's Score Info, read it, close it. A race is saved only when its
+        points add up to the team total from the history; otherwise it is logged and left for the next run."""
+        import re
+        from vision import ocr_lines_with_boxes
+        if not catalog.exists("team_score_info_btn"):
+            self.log("    score info: 'team_score_info_btn' not captured yet, skipping")
+            return
+        ts_re = re.compile(r"\d{1,2}:\d{2}:\d{2}.*20\d{2}")
+        saved = self._saved_scores()
+        wanted = {ts: tot for ts, tot in getattr(self, "race_history", {}).items() if tot and ts not in saved}
+        done = set()
+        roster = self._last_roster()                                  # the 15 names from the last race that read cleanly
+
+        def next_button():
+            screen = self.game.screenshot()
+            rows = self._history_rows(screen)               # [(y, team total)], same rows read_history keyed on
+            for bx, by, _s in sorted(find_all(screen, "team_score_info_btn"), key=lambda b: b[1]):
+                same_row = [(abs(y - by), total) for y, total in rows if abs(y - by) <= 30]
+                if not same_row:
+                    continue
+                key = str(min(same_row)[1])
+                if key in wanted and key not in done:
+                    return key, bx, by
+            return None
+
+        want_top = True
+        for _ in range(12):
+            if len(done) >= len(wanted):
+                break
+            hit = next_button()
+            if hit is None:
+                # nothing left in view: move the list to the other end and look again
+                if want_top:
+                    self.scroll_history_top(bar_x)
+                else:
+                    self.drag_scrollbar_to_bottom(bar_x)
+                want_top = not want_top
+                continue
+            ts, bx, by = hit
+            done.add(ts)
+            self.log(f"    opening score info for {ts}")
+            self.game.tap(bx, by)
+            self.sleep(1.5)
+            info = self.read_score_info(bar_x)
+            unmatched = snap_names(info, uma_names())
+            total = sum(info.values())
+            bad = [n for n in info if n.startswith("unknown")]
+            gone = roster - set(info)
+            # shortcut: assumes the same 15 umas every race, upgrade if the team can change between races
+            if len(bad) == 1 and len(gone) == 1:       # OCR dropped one name: it is the one uma missing
+                name = gone.pop()
+                self.log(f"    {bad[0]} is {name}, the one uma missing from the last race")
+                info[name] = info.pop(bad[0])
+                bad = []
+            if unmatched:
+                self.log(f"    score info for {ts}: not in uma_names.txt: {', '.join(unmatched)}; not saved")
+            elif len(info) != 15 or bad:
+                self.log(f"    score info for {ts}: read {len(info)} uma(s), {len(bad)} without a name; not saved")
+            else:
+                self._append_score_csv(ts, info)
+                roster = set(info)
+                self.log(f"    score info for {ts} saved ({len(info)} umas; {wanted[ts] - total:,} of the {wanted[ts]:,} total is not in the list)")
+            shot = self.game.screenshot()
+            close = find(shot, "score_info_close_btn")
+            if not close:
+                self.save_debug("fail_score_info_close")
+                raise StepFailed("Score Info close button not found")
+            self.game.tap(close[0], close[1])
+            self.sleep(1.2)
+        self.log(f"    score info: {len(done)} of {len(wanted)} race(s) read")
+
+    def read_history(self, bar_x=832):
+        """Race History (Team Trials): read each entry's team total. Reads only, presses no button.
+
+        The list opens at the top, so read what is visible, drag the scroll bar to the end, read again, and keep
+        each team total once. Logs one line per race and keeps the result in self.race_history."""
+        import re
+        from vision import ocr_lines_with_boxes
+        rows = {}                           # race key -> team total; the key is the total itself
+
+        def read_visible(dump=False):
+            for _y, total in self._history_rows(self.game.screenshot(), dump):
+                rows.setdefault(str(total), total)
+
+        self.save_debug("race_history")
+        self.log(f"    history scroll bar: {self.scrollbar_state(bar_x, 100, 945)}")
+        read_visible(dump=True)
+        if not self.drag_scrollbar_to_bottom(bar_x, y1=100, y2=945):
+            self.log("    history: scroll bar not found, reading the top of the list only")
+        else:
+            read_visible()
+        self.race_history = rows
+        self.log(f"    race history: {len(rows)} race(s) found")
+        self._append_history_csv(rows)
+        for ts, total in rows.items():
+            self.log(f"    {ts}: {f'{total:,} pts' if total else 'total not read'}")
+
     def record_carats(self, template, crop_box=None, label="the finished run"):
         """Training Log, items list scrolled to the bottom: read how many carats (the rainbow carrot) this run
         earned. No carrot on screen = 0. Saves a crop of the count, appends to carats.csv, and notes it."""
@@ -667,6 +1002,8 @@ class Runner:
                 self.log(f"    carats earned: couldn't read the number, see records\\{crop_name}")
         else:
             self.log("    no carrot in the items list: 0 carats earned")
+        if not hit or amount == 0:                      # gained nothing: no csv row, no note
+            return
         text = "?" if amount is None else str(amount)
         if amount is not None:
             self.log(f"    carats earned this run: {amount}")
@@ -743,6 +1080,7 @@ class Runner:
             DEBUG_DIR.mkdir(exist_ok=True)
             path = DEBUG_DIR / f"{int(time.time())}_done_check_{name}.png"
             cv2.imwrite(str(path), screen)
+            prune_debug()
             self.log(f"    screenshot used for this check: debug\\{path.name}")
         return done
 
@@ -843,15 +1181,29 @@ def run_daily_missions(runner, settings, info):
     return "done", "daily mission rewards collected"
 
 
+DAILY_SHOP_MAX = 3      # the game lets you buy this many daily shop items per day
+SALE_COUNTS = {"daily_sale_1": 1, "daily_sale_2": 2, "daily_sale_3": 3}   # picture of the "N daily shop" text -> N
+
+
 def run_daily_shop(runner, settings, info):
+    if store.count_today("shop_bought") >= DAILY_SHOP_MAX:
+        return "done", f"already bought {DAILY_SHOP_MAX} today, shop not opened"
     runner.notes = []
+    runner.ticked = 0
     try:
         runner.do_steps(info["run_steps"], settings, phase="run_steps")
-    except AlreadyDone:                           # nothing left to buy: still leave the shop before finishing
+    except AlreadyDone as e:                      # nothing to buy right now: still leave the shop before finishing
         runner.do_steps(info["exit"], settings, phase="exit")
-        raise
+        if store.count_today("shop_bought") >= DAILY_SHOP_MAX:
+            raise
+        return "unfinished", f"nothing to buy yet ({e}), will check again next run"
+    # shortcut: counts ticked rows as bought and uses the local calendar day, not the game's reset time; upgrade if either drifts
+    store.add_today("shop_bought", runner.ticked)
     runner.do_steps(info["exit"], settings, phase="exit")
     extra = "; " + "; ".join(runner.notes) if runner.notes else ""
+    bought = store.count_today("shop_bought")
+    if bought < DAILY_SHOP_MAX:                   # more sales may still come: stay unchecked so the next run looks again
+        return "unfinished", f"{bought} of {DAILY_SHOP_MAX} bought today, will check again next run{extra}"
     return "done", f"daily sales bought{extra}"
 
 
@@ -892,7 +1244,7 @@ def step_what(step, settings):
     elif kind == "tap_all":
         what = step.get("label") or f"tap every '{step['template']}' in the list"
     elif kind == "tap_below":
-        what = f"tap {step['template']} below {step['anchor'].format(**settings)}"
+        what = f"tap {step['template']} below {step.get('anchor_text', step.get('anchor', '')).format(**settings)}"
     elif kind == "if_visible":
         what = step.get("label") or f"if {step['template']} visible: fill it"
     elif kind == "finish_if_visible":
@@ -967,7 +1319,8 @@ def run_all(title, log, stop_event, only=None, progress=None, start_at=None, ski
         runner.skip_event.clear()          # a skip press only applies to the step running now
         runner.popup_watch = False
         runner.action = name
-        runner.step_done, runner.step_total = 0, action_total(name, a["settings"])
+        settings = dict(a["settings"], sales_done=store.count_today("sales_seen") >= DAILY_SHOP_MAX)   # 3 of 3 seen: steps marked "unless": "sales_done" are skipped
+        runner.step_done, runner.step_total = 0, action_total(name, settings)
         runner.on_step = (lambda d, t, n=name: step(n, d, t, "running")) if step else None
         if step:
             step(name, 0, runner.step_total, "running")
@@ -980,7 +1333,7 @@ def run_all(title, log, stop_event, only=None, progress=None, start_at=None, ski
             runner.nested_start = ()
             runner.titles = {**PHASE_TITLES, "exit": "Exit", **a["info"].get("phase_titles", {})}
             runner._path = []
-            status, detail = ACTION_FUNCS[name](runner, a["settings"], a["info"])
+            status, detail = ACTION_FUNCS[name](runner, settings, a["info"])
         except Stopped:
             log(f"[stop] {name}: stopped by you")
             return
